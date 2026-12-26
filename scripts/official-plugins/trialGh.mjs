@@ -6,7 +6,12 @@ const state = readFileSync(new URL('./state', import.meta.url), 'utf8').trim()
 const changed = state === 'advanced'
 const check = (name, conclusion) => ({ name, conclusion, status: 'COMPLETED' })
 const rollup = {
-  contexts: { nodes: changed ? [check('tests', 'SUCCESS')] : [check('tests', 'FAILURE'), check('build', 'FAILURE')] }
+  contexts: {
+    nodes:
+      changed || state === 'green'
+        ? [check('tests', 'SUCCESS')]
+        : [check('tests', 'FAILURE'), check('build', 'FAILURE')]
+  }
 }
 
 const args = process.argv.slice(2)
@@ -77,12 +82,12 @@ else if (args[0] === 'pr' && args[1] === 'create' && state === 'create') {
 -export const label = ''
 +export const label = '${changed ? 'Published' : 'Preview'}'`)
 } else if (args[0] === 'api' && args.includes('graphql') && /^query=\s*query\(/.test(query)) {
-  if (query.includes('repositories(')) respond({})
-  else if (query.includes('issues: search(')) respond({ issues: { nodes: [issue], issueCount: 1 } })
+  if (query.includes('issues: search(')) respond({ issues: { nodes: [issue], issueCount: 1 } })
   else if (query.includes('search(')) {
     const nodes = args.some((arg) => arg.startsWith('q=') && arg.includes('author:@me')) ? [pullRequest] : []
     respond({ search: { nodes, issueCount: nodes.length } })
-  } else if (!args.includes('owner=trial') || !args.includes('name=widgets')) {
+  } else if (query.includes('repositories(')) respond({})
+  else if (!args.includes('owner=trial') || !args.includes('name=widgets')) {
     process.exitCode = 1
   } else if (query.includes('pullRequests(headRefName:') && args.includes('headRefName=fix/label')) {
     respond({ repository: { pullRequests: { nodes: state === 'create' ? [] : [current] } } })
