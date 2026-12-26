@@ -225,20 +225,24 @@ async function prepare({ api, data, open }, model) {
 
 async function overview(p) {
   await button(p, 'Overview').click()
-  const toggle = p.getByRole('button', { name: 'Pull Requests', exact: true }).and(p.locator('[aria-expanded]')).first()
+  const summary = p.getByRole('region', { name: 'Pull Requests', exact: true }).first()
+  const toggle = button(summary, 'Pull Requests')
   await expect(toggle).toBeVisible()
   if ((await toggle.getAttribute('aria-expanded')) === 'false') await toggle.click()
-  await expect(button(p, '#42')).toBeVisible()
+  // An expanding accordion can expose a button to the accessibility tree before its row is visible.
+  await expect(summary.getByRole('row').filter({ has: button(p, '#42') })).toBeInViewport({ ratio: 1 })
+  return summary
 }
 
 async function review(p, model) {
   await expect(button(p, 'Overview')).toBeVisible()
   if (await button(p, 'Show Sidebar').isVisible()) await button(p, 'Show Sidebar').click()
   if (await button(p, 'Expand').isVisible()) await button(p, 'Expand').click()
-  await overview(p)
+  const summary = await overview(p)
   const check = (text) => p.getByText(text, { exact: true })
   await expect(check('2 checks failed')).toBeVisible()
   await expect(check('Failed')).toBeVisible()
+  await expect(p.locator('webview')).toHaveCount(0)
   await snap(p, 'initial')
   state('green')
   console.log('Waiting for the normal one-minute refresh without a mounted plugin page')
@@ -249,7 +253,7 @@ async function review(p, model) {
   p.context().off('page', track)
   assert.ok(![...seen].some((page) => page.url() === 'https://plugin.invalid/'))
   await snap(p, 'green')
-  await button(p, '#42').click()
+  await button(summary, '#42').click()
   await view(p, "'Preview'")
   assert.ok(await guest(p, "getComputedStyle(document.body).getPropertyValue('--rule').trim()"))
   assert.equal(await p.evaluate(() => getComputedStyle(document.body).getPropertyValue('--rule')), '')
@@ -348,10 +352,10 @@ async function create(p) {
 async function restore({ api, open }, route) {
   const p = await open('review', route)
   await expect(button(p, 'Overview')).toBeVisible()
-  await overview(p)
-  await expect(button(p, '#43')).toBeVisible()
+  const summary = await overview(p)
+  await expect(summary.getByRole('button', { name: /^#\d+$/ })).toHaveText(['#43', '#42'])
   await snap(p, 'reordered')
-  await button(p, '#42').click()
+  await button(summary, '#42').click()
   await view(p, 'Restore the widget label #42')
   await snap(p, 'restored')
   await api('plugin.set_enabled', { pluginId: 'cherry.github', enabled: false })
