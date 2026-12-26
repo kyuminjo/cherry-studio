@@ -4,6 +4,7 @@ import { session, webContents } from 'electron'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { application } from '@application'
+import type { SurfaceWorkspaceChoice, SurfaceWorkspaceSource } from '@cherrystudio/plugin-sdk/server'
 import { BaseService, Emitter } from '@main/core/lifecycle'
 import { pluginHandlers } from '@main/ipc/handlers/plugin'
 
@@ -31,7 +32,7 @@ afterEach(async () => {
   vi.restoreAllMocks()
 })
 
-async function fixture() {
+async function fixture(workspace?: SurfaceWorkspaceSource) {
   const run = vi.fn(async (_signal: AbortSignal) => {})
   const preparePageAction = vi.fn(async () => ({ kind: 'command' as const, preview: 'Create example', run }))
   const identity = vi.fn(async () => 'a')
@@ -42,7 +43,13 @@ async function fixture() {
   const readPage = vi.fn(async () => ({ count: 42 }))
   const publication = new SurfacePublication(
     {
-      declaration: { routes: [{ id: 'list', label: 'List', launchpad: true }] },
+      workspace,
+      declaration: {
+        workspace: workspace
+          ? { id: 'clone', label: 'Clone', search: 'Search', more: 'More', empty: 'None' }
+          : undefined,
+        routes: [{ id: 'list', label: 'List', launchpad: true }]
+      },
       identity,
       preparePageAction,
       read: async () => ({ actions: [] }),
@@ -214,3 +221,53 @@ it.each(['account', 'crash', 'refresh', 'cancel', 'retire'])(
     expect(run).not.toHaveBeenCalled()
   }
 )
+
+it('scopes parallel work to a window, validates the selection and stops forwarding after cancellation', async () => {
+  const pending = [Promise.withResolvers<string>(), Promise.withResolvers<string>()]
+  const ready = vi.fn(async () => ({ status: 'ready' as const, path: '/existing' }))
+  const prepare = vi.fn<SurfaceWorkspaceChoice['prepare']>(({ operationId, signal, reportProgress }) => {
+    const task = pending[Number(operationId)]
+    reportProgress({ statusLine: 'fetch ' + operationId, percent: 25 })
+    signal.addEventListener('abort', () => task.reject(signal.reason), { once: true })
+    return task.promise
+  })
+  const { send, identity } = await fixture({
+    list: async () => ({
+      items: ['a', 'b'].map((name) => ({ name, label: name, path: '/' + name, preflight: ready, prepare }))
+    })
+  })
+  const owner = { pluginId: input.pluginId, generation: 4 }
+  const other = { senderId: 'two' }
+  const { items } = await pluginHandlers['plugin.workspace.list'](owner, caller)
+  const resolve = pluginHandlers['plugin.workspace.resolve']
+  const cancel = pluginHandlers['plugin.workspace.cancel']
+  const first = { ...owner, operationId: '0', token: items[0].token, phase: 'prepare' as const }
+  await expect(resolve(first, other)).rejects.toThrow()
+  await expect(resolve({ ...first, phase: 'preflight' }, caller)).resolves.toEqual({
+    status: 'ready',
+    path: '/existing'
+  })
+  expect(prepare).not.toHaveBeenCalled()
+  const zero = resolve(first, caller)
+  const one = resolve({ ...first, operationId: '1', token: items[1].token }, caller)
+  await vi.waitFor(() => expect(prepare).toHaveBeenCalledTimes(2))
+  await expect(resolve(first, caller)).rejects.toThrow()
+  await cancel({ ...owner, operationId: '0' }, other)
+  expect(prepare.mock.calls[0][0].signal.aborted).toBe(false)
+  const rejected = expect(zero).rejects.toThrow()
+  await cancel({ ...owner, operationId: '0' }, caller)
+  await rejected
+  pending[1].resolve('/b')
+  await expect(one).resolves.toEqual({ status: 'ready', path: '/b' })
+  for (const [op] of prepare.mock.calls) op.reportProgress({ percent: 100 })
+  expect(send.mock.calls).toEqual(
+    ['0', '1'].map((operationId) => [
+      'one',
+      'plugin.workspace.progress',
+      { ...owner, operationId, progress: { statusLine: 'fetch ' + operationId, percent: 25 } }
+    ])
+  )
+  identity.mockResolvedValue('b')
+  await expect(resolve({ ...first, phase: 'preflight' }, caller)).rejects.toThrow()
+  expect(ready).toHaveBeenCalledTimes(1)
+})

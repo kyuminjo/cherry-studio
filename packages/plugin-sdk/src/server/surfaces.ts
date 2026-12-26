@@ -23,6 +23,7 @@ export interface SurfaceDeclaration {
   readonly settings?: { readonly titleKey: string; readonly schema: readonly SettingsFieldSchema[] }
   readonly badge?: Contribution
   readonly summary?: Contribution
+  readonly workspace?: Contribution & { readonly search: string; readonly empty: string; readonly more: string }
   readonly header?: Contribution & { readonly route: string }
 }
 
@@ -50,7 +51,34 @@ export type SurfacePageAction =
   | { readonly kind: 'quote'; readonly preview: string }
   | { readonly kind: 'command'; readonly preview: string; run(signal: AbortSignal): Promise<void> }
 
+export interface WorkspaceProgress {
+  readonly statusLine?: string
+  readonly logLines?: readonly string[]
+  readonly percent?: number
+}
+
+export interface SurfaceWorkspaceChoice {
+  readonly label: string
+  readonly name: string
+  readonly path: string
+  readonly description?: string
+  preflight(signal: AbortSignal): Promise<{ status: 'ready'; path: string } | { status: 'background' }>
+  prepare(operation: {
+    operationId: string
+    signal: AbortSignal
+    reportProgress: (update: WorkspaceProgress) => void
+  }): Promise<string>
+}
+
+export interface SurfaceWorkspaceSource {
+  list(
+    cursor: string | undefined,
+    signal: AbortSignal
+  ): Promise<{ items: readonly SurfaceWorkspaceChoice[]; next?: string }>
+}
+
 export interface SurfaceProvider {
+  readonly workspace?: SurfaceWorkspaceSource
   /** An explicit, verified selection may update the plugin's session history. Reads never do. */
   rememberSelection?(sessionId: string, account: string, action: SurfaceAction, signal: AbortSignal): Promise<void>
   /** Validate untrusted intent against the issued model without performing the write. */

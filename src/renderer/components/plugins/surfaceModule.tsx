@@ -6,6 +6,7 @@ import { assertValidPluginId } from '@cherrystudio/plugin-sdk'
 import { appLaunchpadPageSlot, type ExtensionPoint, getPluginI18nNamespace } from '@cherrystudio/plugin-sdk/ui'
 import {
   agentSessionSidebarBadgeSlot,
+  agentWorkspaceSourceSlot,
   agentSessionHeaderSlot,
   agentSessionDetailsSlot,
   agentRightPanelSlot,
@@ -19,13 +20,14 @@ import { publishedSurfaces } from '@shared/utils/pluginSurfaces'
 
 import { PluginPage } from './PluginPage'
 import { SurfaceBadge, SurfaceSummary, useSurfaceScope } from './PluginSurface'
+import { WorkspaceSource } from './WorkspaceSource'
 
 /** Only the host constructs components. A server contributes data and packaged page names. */
 export function createSurfaceModule(pluginId: string, generation: number, source: unknown): UiModule {
   const publication = publishedSurfaces.parse(source)
   assertValidPluginId(pluginId)
   if (publication.pluginId !== pluginId || publication.generation !== generation) throw new Error('Stale publication')
-  const { badge, summary, header, routes } = publication.declaration
+  const { badge, summary, header, routes, workspace } = publication.declaration
   const views = new SurfaceViews(pluginId, generation)
   const extensions: Extension[] = []
   function add<T>(point: ExtensionPoint<T>, contribution: T) {
@@ -52,6 +54,13 @@ export function createSurfaceModule(pluginId: string, generation: number, source
       }
     })
   }
+  if (workspace)
+    add(agentWorkspaceSourceSlot, {
+      id: id(workspace.id),
+      labelKey: workspace.label,
+      icon: Puzzle,
+      component: (props) => <WorkspaceSource {...props} {...identity} labels={workspace} />
+    })
   if (badge)
     add(agentSessionSidebarBadgeSlot, {
       id: id(badge.id),
