@@ -6,10 +6,21 @@ import type { SurfaceProvider, SurfaceDeclaration, SurfaceSnapshot } from '@cher
 
 import { countPullRequestChecksByState, getGitHubIdentityKey, reviewSettings, sessionOverviewPrKey } from '../review'
 import type { GitHubAdapter } from './githubAdapter'
+import { quoteReview, reviewFiles } from './reviewDraft'
 import { ExpectedGitHubRepoSchema, type PullRequestSummary } from './rpcContract'
 
 export const reviewTarget = ExpectedGitHubRepoSchema.extend({ number: z.int().positive() })
 export type ReviewTarget = z.infer<typeof reviewTarget>
+const createInput = z.strictObject({
+  title: z.string().trim().min(1).max(256),
+  body: z.string().max(6000),
+  draft: z.boolean()
+})
+const publishedBranch = ExpectedGitHubRepoSchema.extend({
+  branch: z.string().min(1),
+  targetBranch: z.string().min(1),
+  ready: z.literal(true)
+})
 type Row = ReviewTarget & Pick<PullRequestSummary, 'title' | 'checksFailed' | 'checksPending' | 'checksPassed'>
 type Language = Readonly<Record<string, string>>
 type Bindings = (sessionId: string, account: string) => Promise<readonly ReviewTarget[]>
@@ -87,8 +98,8 @@ export function createReviewSurfaces(
   }
   return {
     declaration,
-    async identity(signal) {
-      return (await auth(signal)) ?? 'signed-out'
+    async identity(signal, refresh) {
+      return (await auth(signal, refresh)) ?? 'signed-out'
     },
     async read(scope, signal) {
       const account = await auth(signal)
@@ -128,8 +139,19 @@ export function createReviewSurfaces(
         })
         if (!status.isGitHubRepo || !status.host || !account.startsWith(status.host + '::'))
           throw new Error('No GitHub repository')
-        const { host, owner, repo, branch, targetBranch, prDefaultDraft } = status
-        return { labels, host, owner, repo, branch, targetBranch, prDefaultDraft }
+        const { host, owner, repo, branch, prDefaultDraft } = status
+        const targetBranch = status.targetBranch || status.defaultBranch
+        const ready = Boolean(
+          branch &&
+          targetBranch &&
+          branch !== targetBranch &&
+          !status.isDefaultBranch &&
+          status.hasUpstream &&
+          !status.ahead &&
+          !status.behind &&
+          !status.hasConflicts
+        )
+        return { labels, host, owner, repo, branch, targetBranch, prDefaultDraft, ready }
       }
       const selected = reviewTarget.parse(target)
       if (route !== 'detail' || !account.startsWith(selected.host + '::')) throw new Error('Invalid page')
@@ -146,7 +168,52 @@ export function createReviewSurfaces(
         { baseRefOid, headRefOid, pinnedHost: host }
       )
       if (commitOid !== headRefOid) throw new Error('Comparison advanced')
-      return { labels, ...selected, title, body, checks, baseRefOid, headRefOid, diff, truncated }
+      const { files, clipped } = reviewFiles(diff)
+      return {
+        labels,
+        ...selected,
+        title,
+        body,
+        checks,
+        baseRefOid,
+        headRefOid,
+        files,
+        truncated: truncated || clipped
+      }
+    },
+    async preparePageAction({ route, target, scope, locale }, model, intent) {
+      if (route === 'detail' && scope) return quoteReview(reviewTarget.parse(target), model, intent)
+      if (route !== 'create' || !scope?.workspacePath) throw new Error('Not a create page')
+      const { title, body, draft } = createInput.parse(intent)
+      const { host, owner, repo, branch, targetBranch } = publishedBranch.parse(model)
+      const workspacePath = scope.workspacePath
+      const labels = language(locale)
+      const preview = [
+        labels['dialog.create_pr.submit'] + (draft ? ' · ' + labels['inbox.filter.menu.draft'] : ''),
+        host + '/' + owner + '/' + repo + ' · ' + branch + ' → ' + targetBranch,
+        title,
+        body
+      ].join('\n')
+      return {
+        kind: 'command',
+        preview,
+        async run(signal) {
+          await adapter.runStackedAction(
+            {
+              workspacePath,
+              sessionId: scope.sessionId,
+              action: 'create_pr',
+              expectedRepo: { host, owner, repo },
+              expectedBranch: branch,
+              baseBranch: targetBranch,
+              prTitle: title,
+              prBody: body,
+              draft
+            },
+            signal
+          )
+        }
+      }
     }
   }
 }
