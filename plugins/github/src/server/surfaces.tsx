@@ -49,7 +49,7 @@ function snapshot(rows: Row[], labels: Language): SurfaceSnapshot {
         columns={[
           { key: 'title', label: labels['panel.title'], width: 'fill', overflow: 'truncate', sort: 'text' },
           { key: 'checks', label: labels['pr.checks.section_title'], width: 'content' },
-          { key: 'open', label: labels['details.pr.list_title'], width: 'content', sort: 'number' }
+          { key: 'open', label: labels['inbox.title'], width: 'content', sort: 'number' }
         ]}>
         {entries.map(({ ref, row, tone, label }) => (
           <ui.TableRow key={ref} id={ref} data={{ title: row.title, open: row.number }}>
@@ -147,13 +147,21 @@ export function createReviewSurfaces(
           rows.push({ ...pr, host, owner, repo })
       }
       const seen = new Set(rows.map((row) => sessionOverviewPrKey(row).toLowerCase()))
+      let unavailable: unknown
       for (const target of await bindings(sessionId, account)) {
         const key = sessionOverviewPrKey(target).toLowerCase()
         if (!account.startsWith(target.host + '::') || seen.has(key)) continue
         seen.add(key)
-        const result = await detail(target, signal, false)
-        rows.push({ ...target, title: result.title, ...countPullRequestChecksByState(result.checks) })
+        try {
+          const result = await detail(target, signal, false)
+          rows.push({ ...target, title: result.title, ...countPullRequestChecksByState(result.checks) })
+        } catch (error) {
+          signal.throwIfAborted()
+          unavailable = error
+        }
       }
+      // Keep an available branch review usable. On total failure the host retains its last read-only snapshot.
+      if (!rows.length && unavailable) throw unavailable
       return snapshot(rows, language(scope.locale))
     },
     async readPage({ route, scope, target, locale }, signal) {

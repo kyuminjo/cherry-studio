@@ -143,6 +143,22 @@ it('merges only the current account’s session bindings and keeps action refere
   expect(remote.actions[1]).toEqual(branch.actions[0])
 })
 
+it('keeps the current review actionable when a saved PR disappears, but rejects a complete outage', async () => {
+  const { surfaces, bound, getRepoPullRequestDetail } = fixture()
+  bound.mockResolvedValue([{ ...repo, number: 41 }])
+  getRepoPullRequestDetail.mockRejectedValue(new Error('Inaccessible PR'))
+  const result = await surfaces.read(scope, signal)
+  expect(result.actions.map(({ target }) => target.number)).toEqual([42])
+  expect(result.badge?.tone).toBe('error')
+  await expect(surfaces.read({ ...scope, workspacePath: null }, signal)).rejects.toThrow('Inaccessible PR')
+  const cancelled = new AbortController()
+  getRepoPullRequestDetail.mockImplementationOnce(async () => {
+    cancelled.abort(new Error('Session closed'))
+    throw new Error('Request cancelled')
+  })
+  await expect(surfaces.read(scope, cancelled.signal)).rejects.toThrow('Session closed')
+})
+
 it('quotes only displayed lines on one side of the issued patch, including the original path on rename', async () => {
   const { surfaces, file, detail } = fixture()
   file.diff = [
