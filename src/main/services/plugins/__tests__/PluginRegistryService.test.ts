@@ -126,7 +126,7 @@ describe('PluginRegistryService', () => {
       }
     })
     const signal = new AbortController().signal
-    const stage = await service.preparePlugin(mod, 4, signal)
+    const stage = await service.preparePlugin(mod, 4, signal, new Map([['detail', 'test']]))
     const input = {
       pluginId: id,
       generation: 4,
@@ -141,15 +141,22 @@ describe('PluginRegistryService', () => {
     const view = await load('primary')
     expect(view.refs).toEqual(['open'])
     await expect(load('other')).rejects.toThrow()
+    const click = { pluginId: id, generation: 4, instance: input.instance, revision: view.revision, ref: 'open' }
+    await expect(pluginHandlers['plugin.surface.select'](click, { senderId: 'other' })).rejects.toThrow()
+    const token = await pluginHandlers['plugin.surface.select'](click, { senderId: 'primary' })
+    const route = { kind: 'selection' as const, token, scope: input.scope }
+    const open = () => service.getSurfaces(id, 4)!.openPage('primary', route, signal)
+    await expect(open()).resolves.toMatchObject({ request: { target: { number: 42 } } })
     const owner = { windowId: 'primary', instance: input.instance }
     const resolve = () => service.getSurfaces(id, 4)!.resolve(owner, view.revision, 'open', signal)
     await expect(resolve()).resolves.toMatchObject({ target: { number: 42 } })
     pooled.fire({ id: 'primary' })
+    await expect(open()).rejects.toThrow()
     await expect(resolve()).rejects.toThrow()
     await load('primary')
     await stage.dispose()
     await expect(load('primary')).rejects.toThrow()
-    const replacement = await service.preparePlugin(mod, 6, signal)
+    const replacement = await service.preparePlugin(mod, 6, signal, new Map([['detail', 'test']]))
     replacement.publish()
     await expect(load('primary')).rejects.toThrow()
     await expect(
