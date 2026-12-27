@@ -5739,10 +5739,11 @@ describe('prompt progress gating and fetch composition', () => {
 })
 
 describe('buildAgentParams Gemini 4 Helium alias', () => {
-  it('routes the AI Studio gemini-4-helium alias through native search and URL context', async () => {
+  it('keeps native tools with default Gen UI and serializes them beside function declarations', async () => {
     mockBuiltinPlugins()
     const preferences = new Map<string, unknown>([
       ['app.developer_mode.enabled', false],
+      ['chat.gen_ui.enabled', true],
       ['chat.web_search.model_tools_preferred', true],
       ['chat.web_search.default_search_keywords_provider', null],
       ['chat.web_search.default_fetch_urls_provider', null],
@@ -5751,8 +5752,21 @@ describe('buildAgentParams Gemini 4 Helium alias', () => {
       ['chat.web_search.exclude_domains', []]
     ])
     preferenceGetMock.mockImplementation((key: string) => preferences.get(key) ?? null)
+    const requests: Array<{ url: string; body: Record<string, any> }> = []
     resolveProviderAiSdkConfigMock.mockResolvedValue({
-      config: { providerId: 'google', providerSettings: {} },
+      config: {
+        providerId: 'google',
+        providerSettings: {
+          apiKey: 'test-key',
+          baseURL: 'https://gemini.test/v1beta',
+          fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
+            requests.push({ url: String(input), body: JSON.parse(String(init?.body)) })
+            return Response.json({
+              candidates: [{ content: { role: 'model', parts: [{ text: 'ok' }] }, finishReason: 'STOP' }]
+            })
+          }
+        }
+      },
       credentialReceipt: { attribution: 'unknown' }
     })
     const geminiProvider = makeProvider({
@@ -5771,17 +5785,61 @@ describe('buildAgentParams Gemini 4 Helium alias', () => {
       capabilities: [MODEL_CAPABILITY.FUNCTION_CALL, MODEL_CAPABILITY.REASONING]
     })
 
-    const result = await buildAgentParams({
-      request: { conversation: CONVERSATION },
-      signal: undefined,
-      provider: geminiProvider,
-      model: aliasModel,
-      assistant: makeAssistant({ settings: { enableWebSearch: true } })
+    const lookupName = 'lookup_record'
+    registry.register({
+      name: lookupName,
+      namespace: 'test',
+      description: 'Look up a record',
+      defer: 'never',
+      tool: tool({
+        description: 'Look up a record',
+        inputSchema: z.object({ query: z.string() })
+      })
     })
+    try {
+      const result = await buildAgentParams({
+        request: { conversation: CONVERSATION },
+        signal: undefined,
+        provider: geminiProvider,
+        model: aliasModel,
+        assistant: makeAssistant({ settings: { enableWebSearch: true } })
+      })
 
-    expect(result.plugins.some((plugin) => plugin.name === 'webSearch')).toBe(true)
-    expect(result.plugins.some((plugin) => plugin.name === 'urlContext')).toBe(true)
-    expect(result.tools?.web_search).toBeUndefined()
-    expect(result.tools?.web_fetch).toBeUndefined()
+      expect(result.plugins.some((plugin) => plugin.name === 'webSearch')).toBe(true)
+      expect(result.plugins.some((plugin) => plugin.name === 'urlContext')).toBe(true)
+      expect(result.tools?.[lookupName]).toBeDefined()
+      expect(result.tools?.web_search).toBeUndefined()
+      expect(result.tools?.web_fetch).toBeUndefined()
+
+      await aiCoreGenerateText<AppProviderSettingsMap>(
+        result.sdkConfig.providerId,
+        result.sdkConfig.providerSettings,
+        {
+          model: result.sdkConfig.modelId,
+          prompt: 'Question',
+          tools: result.tools,
+          providerOptions: result.options.providerOptions
+        },
+        result.plugins
+      )
+    } finally {
+      registry.deregister(lookupName)
+    }
+
+    expect(requests).toHaveLength(1)
+    expect(requests[0].url).toContain('/models/gemini-4-helium:generateContent')
+    expect(requests[0].body.tools).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ googleSearch: expect.anything() }),
+        expect.objectContaining({ urlContext: expect.anything() }),
+        expect.objectContaining({
+          functionDeclarations: expect.arrayContaining([expect.objectContaining({ name: lookupName })])
+        })
+      ])
+    )
+    expect(requests[0].body.toolConfig).toMatchObject({
+      functionCallingConfig: { mode: 'VALIDATED' },
+      includeServerSideToolInvocations: true
+    })
   })
 })
