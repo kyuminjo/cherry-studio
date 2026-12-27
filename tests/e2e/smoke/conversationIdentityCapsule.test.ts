@@ -89,11 +89,12 @@ test('top bar names the assistant and conversation in a capsule while bubble mes
   await expect(controls).not.toContainText(namedTitle)
 
   // Once messages show who wrote them, the capsule steps aside and the regular controls return.
+  // In assistant-grouped chat the top bar only regains the topic title; the assistant name is in each message header.
   await page.evaluate(() => window.api.preference.set('chat.message.show_header', true))
   await expect(answerHeader).toHaveClass(/message-header/)
   await expect(capsuleInView).toHaveCount(0)
   await expect(controls).toContainText(namedTitle)
-  await expect(controls.getByRole('button').filter({ hasText: assistantName })).toBeVisible()
+  await expect(answerMessage).toContainText(assistantName)
 
   await page.evaluate(() => window.api.preference.set('chat.message.show_header', false))
   await expect(answerHeader).toHaveClass(/message-continuation/)
